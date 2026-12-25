@@ -1,8 +1,10 @@
 <?php
 declare(strict_types=1);
+// Optional server-only secrets (e.g. define('BRICKECONOMY_API_KEY','...');). Never committed - see .gitignore.
+if (is_file(__DIR__ . '/config.local.php')) require_once __DIR__ . '/config.local.php';
 
 const APP_NAME = 'LEGO Resale';
-const APP_VERSION = '1.0-alpha.3.13';
+const APP_VERSION = '1.0-alpha.3.15';
 const DB_PATH = __DIR__ . '/storage/lego_resale.sqlite';
 const PHOTO_ROOT = __DIR__ . '/storage/photos';
 const IMPORT_ROOT = __DIR__ . '/storage/imports';
@@ -162,5 +164,16 @@ function run_app_migrations(PDO $pdo): void {
     if(!table_has_column($pdo,'sales','projected_target')) $pdo->exec("ALTER TABLE sales ADD COLUMN projected_target REAL NULL");
     if(!table_has_column($pdo,'sales','projected_minimum')) $pdo->exec("ALTER TABLE sales ADD COLUMN projected_minimum REAL NULL");
     if(!table_has_column($pdo,'sales','projected_market')) $pdo->exec("ALTER TABLE sales ADD COLUMN projected_market REAL NULL");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS set_price_overrides (
+      set_num TEXT NOT NULL, condition_group TEXT NOT NULL CHECK(condition_group IN ('new','used')),
+      market_reference REAL NULL, ask_price REAL NULL, target_price REAL NULL, minimum_price REAL NULL,
+      notes TEXT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(set_num, condition_group)
+    )");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS be_cache (
+      set_num TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, value_new REAL NULL, value_used REAL NULL,
+      used_low REAL NULL, used_high REAL NULL, retail_us REAL NULL, retired INTEGER NULL, retired_date TEXT NULL,
+      growth_12m REAL NULL, momentum TEXT NULL, raw_json TEXT NULL, last_error TEXT NULL
+    )");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS be_usage (day TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0, exhausted INTEGER NOT NULL DEFAULT 0, last_call_at TEXT NULL)");
     $pdo->prepare("INSERT INTO app_meta(meta_key,meta_value) VALUES('schema_version',?) ON CONFLICT(meta_key) DO UPDATE SET meta_value=excluded.meta_value")->execute([APP_VERSION]);
 }

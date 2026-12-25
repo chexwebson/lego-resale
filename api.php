@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/pricing.php';
 ensure_dirs();
 
 try {
@@ -13,7 +14,7 @@ $action = $_GET['action'] ?? '';
 
 // Owner-only: anything touching money (valuations, pricing, sale/listing economics) or customer PII.
 const OWNER_ONLY_ACTIONS = [
-    'inventory_summary','valuation_add','pricing_calculate',
+    'inventory_summary','valuation_add','pricing_calculate','set_override_save','set_override_clear',
     'customers','customer_create','customer_update','interest_add','listing_metric_add','mark_sold',
     'listing_generate','ebay_draft_get','ebay_draft_generate','ebay_draft_save',
 ];
@@ -26,7 +27,7 @@ if ($action === 'whoami') {
 $currentUser = in_array($action, OWNER_ONLY_ACTIONS, true) ? require_role([ROLE_OWNER]) : require_login();
 
 function redact_money_fields(array $row): array {
-    foreach (['valuation','pricing','listing','sale','listing_metrics','interests'] as $k) unset($row[$k]);
+    foreach (['valuation','pricing','listing','sale','listing_metrics','interests','set_override','brickeconomy'] as $k) unset($row[$k]);
     return $row;
 }
 
@@ -46,11 +47,10 @@ function next_display_code(PDO $pdo, string $setNum): string {
 }
 
 function latest_valuation(PDO $pdo, string $unitId): ?array {
-    $s=$pdo->prepare("SELECT * FROM valuations WHERE unit_id=? ORDER BY observed_at DESC LIMIT 1");
-    $s->execute([$unitId]); return $s->fetch() ?: null;
+    return latest_valuation_row($pdo, $unitId);
 }
 function latest_pricing(PDO $pdo, string $unitId): ?array {
-    $s=$pdo->prepare("SELECT * FROM pricing_recommendations WHERE unit_id=? ORDER BY calculated_at DESC LIMIT 1");
+    $s=$pdo->prepare("SELECT * FROM pricing_recommendations WHERE unit_id=? ORDER BY calculated_at DESC, rowid DESC LIMIT 1");
     $s->execute([$unitId]); return $s->fetch() ?: null;
 }
 
@@ -257,6 +257,9 @@ if ($action === 'unit_get') {
     if(!$u) json_response(['ok'=>false,'error'=>'Unit not found'],404);
     $p=$pdo->prepare("SELECT * FROM unit_photos WHERE unit_id=? ORDER BY is_primary DESC, sort_order, created_at"); $p->execute([$id]);
     $u['photos']=$p->fetchAll(); $u['valuation']=latest_valuation($pdo,$id); $u['pricing']=latest_pricing($pdo,$id);
+    $u['condition_group']=unit_condition_group($u);
+    $u['set_override']=$u['catalog_set_num']?get_set_price_override($pdo,$u['catalog_set_num'],$u['condition_group']):null;
+    $be=$pdo->prepare("SELECT set_num,fetched_at,value_new,value_used,used_low,used_high,retail_us,retired,retired_date,growth_12m,last_error FROM be_cache WHERE set_num=?");$be->execute([$u['catalog_set_num']]);$u['brickeconomy']=$be->fetch()?:null;
     $l=$pdo->prepare("SELECT * FROM listings WHERE unit_id=? ORDER BY created_at DESC LIMIT 1"); $l->execute([$id]); $u['listing']=$l->fetch()?:null;
     $sl=$pdo->prepare("SELECT s.*,c.name customer_name,c.organization customer_organization FROM sales s LEFT JOIN customers c ON c.customer_id=s.customer_id WHERE s.unit_id=?");$sl->execute([$id]);$u['sale']=$sl->fetch()?:null;
     $ci=$pdo->prepare("SELECT i.*,c.name customer_name,c.organization customer_organization FROM customer_interests i JOIN customers c ON c.customer_id=i.customer_id WHERE i.unit_id=? OR (i.unit_id IS NULL AND i.catalog_set_num=?) ORDER BY i.updated_at DESC");$ci->execute([$id,$u['catalog_set_num']]);$u['interests']=$ci->fetchAll();
@@ -300,6 +303,8 @@ if ($action === 'unit_update') {
     if(!$sets) json_response(['ok'=>false,'error'=>'Nothing to update'],422);
     $sets[]='updated_at=?';$args[]=now_iso();$args[]=$id;
     $pdo->prepare("UPDATE inventory_units SET ".implode(',',$sets)." WHERE unit_id=?")->execute($args);
+    // Condition drives new-vs-used market and POV selection, so refresh an existing recommendation.
+    if(array_intersect(array_keys($d),['condition_state','sealed_status','box_condition']) && latest_pricing($pdo,$id)) save_unit_pricing($pdo,$id);
     json_response(['ok'=>true]);
 }
 
@@ -314,41 +319,37 @@ if ($action === 'valuation_add') {
 
 if ($action === 'pricing_calculate') {
     $d=body_json(); $unit=$d['unit_id']??'';
-    $v=latest_valuation($pdo,$unit);
-    if(!$v) json_response(['ok'=>false,'error'=>'Add a valuation first.'],422);
-    $u=$pdo->prepare("SELECT * FROM inventory_units WHERE unit_id=?"); $u->execute([$unit]); $unitRow=$u->fetch();
-    $market = null;
-    if (in_array($unitRow['sealed_status'],['sealed','unknown'],true) && $v['whole_new']!==null) $market=(float)$v['whole_new'];
-    elseif($v['whole_used']!==null) $market=(float)$v['whole_used'];
-    elseif($v['whole_new']!==null) $market=(float)$v['whole_new'];
-    if($market===null) json_response(['ok'=>false,'error'=>'Whole-set market reference missing.'],422);
-    $pov = $v['part_out_sold']!==null ? (float)$v['part_out_sold'] : null;
-    $ratio = ($pov && $market>0) ? $pov/$market : null;
-    $povPremium=0.0;
-    if($ratio!==null){
-        if($ratio>=3.0)$povPremium=.25; elseif($ratio>=2.5)$povPremium=.20; elseif($ratio>=2.0)$povPremium=.15;
-        elseif($ratio>=1.5)$povPremium=.09; elseif($ratio>=1.2)$povPremium=.04;
+    $r=save_unit_pricing($pdo,$unit);
+    if(!$r['ok']) json_response($r,422);
+    json_response(['ok'=>true,'pricing'=>$r]);
+}
+
+if ($action === 'set_override_save') {
+    $d=body_json();
+    $setNum=clean_set_num($d['set_num']??null); $group=$d['condition_group']??'';
+    if(!$setNum||!in_array($group,['new','used'],true)) json_response(['ok'=>false,'error'=>'Set number and condition group (new/used) are required.'],422);
+    $vals=[];
+    foreach(['market_reference'=>'Market','ask_price'=>'Ask','target_price'=>'Target','minimum_price'=>'Minimum'] as $k=>$label){
+        $vals[$k]=optional_numeric($d[$k]??null,$label);
+        if($vals[$k]!==null&&$vals[$k]<=0) json_response(['ok'=>false,'error'=>"$label must be greater than zero."],422);
     }
-    $conditionAdj=0.0;
-    if(in_array($unitRow['box_condition'],['worn','damaged'],true)) $conditionAdj = $unitRow['box_condition']==='damaged' ? -.06 : -.03;
-    if($unitRow['condition_state']==='damaged') $conditionAdj-=.08;
-    $askFactor=1.06+$povPremium+$conditionAdj;
-    $targetFactor=.96+($povPremium*.55)+$conditionAdj;
-    $minFactor=.86+($povPremium*.30)+$conditionAdj;
-    $round5=fn(float $n)=>max(1, round($n/5)*5);
-    $ask=$round5($market*$askFactor); $target=$round5($market*$targetFactor); $min=$round5($market*$minFactor);
-    $exp=[
-      'Whole-set reference: $'.number_format($market,2),
-      $ratio!==null ? 'Sold-based POV ratio: '.number_format($ratio,2).'x' : 'POV unavailable: neutral support',
-      'POV ask support: +'.round($povPremium*100).'%',
-      'Condition adjustment: '.round($conditionAdj*100).'%',
-      'Marketplace negotiation buffer included in ask.'
-    ];
-    $id=uuidv4();
-    $pdo->prepare("INSERT INTO pricing_recommendations(pricing_id,unit_id,valuation_id,calculated_at,market_reference,pov_ratio,ask_price,target_price,minimum_price,strategy,explanation_json)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-        ->execute([$id,$unit,$v['valuation_id'],now_iso(),$market,$ratio,$ask,$target,$min,'sell_complete',json_encode($exp)]);
-    json_response(['ok'=>true,'pricing'=>['pricing_id'=>$id,'market_reference'=>$market,'pov_ratio'=>$ratio,'ask_price'=>$ask,'target_price'=>$target,'minimum_price'=>$min,'explanation'=>$exp]]);
+    if(count(array_filter($vals,fn($x)=>$x!==null))===0) json_response(['ok'=>false,'error'=>'Enter at least one override value, or use Clear.'],422);
+    if($vals['minimum_price']!==null&&$vals['target_price']!==null&&$vals['minimum_price']>$vals['target_price']) json_response(['ok'=>false,'error'=>'Minimum cannot be above Target.'],422);
+    if($vals['target_price']!==null&&$vals['ask_price']!==null&&$vals['target_price']>$vals['ask_price']) json_response(['ok'=>false,'error'=>'Target cannot be above Ask.'],422);
+    if($vals['minimum_price']!==null&&$vals['ask_price']!==null&&$vals['minimum_price']>$vals['ask_price']) json_response(['ok'=>false,'error'=>'Minimum cannot be above Ask.'],422);
+    $notes=trim((string)($d['notes']??''))?:null;
+    $pdo->prepare("INSERT INTO set_price_overrides(set_num,condition_group,market_reference,ask_price,target_price,minimum_price,notes,updated_at) VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(set_num,condition_group) DO UPDATE SET market_reference=excluded.market_reference,ask_price=excluded.ask_price,target_price=excluded.target_price,minimum_price=excluded.minimum_price,notes=excluded.notes,updated_at=excluded.updated_at")
+        ->execute([$setNum,$group,$vals['market_reference'],$vals['ask_price'],$vals['target_price'],$vals['minimum_price'],$notes,now_iso()]);
+    json_response(['ok'=>true,'repriced'=>reprice_set($pdo,$setNum,$group)]);
+}
+
+if ($action === 'set_override_clear') {
+    $d=body_json();
+    $setNum=clean_set_num($d['set_num']??null); $group=$d['condition_group']??'';
+    if(!$setNum||!in_array($group,['new','used'],true)) json_response(['ok'=>false,'error'=>'Set number and condition group are required.'],422);
+    $pdo->prepare("DELETE FROM set_price_overrides WHERE set_num=? AND condition_group=?")->execute([$setNum,$group]);
+    json_response(['ok'=>true,'repriced'=>reprice_set($pdo,$setNum,$group)]);
 }
 
 

@@ -193,3 +193,25 @@ Corrects a JavaScript packaging error in the Alpha 3.7 POV queue worker that pre
 - **Mark Sold redesign**: replaced the chained `prompt()`/`confirm()` flow with a proper dialog — sold price/platform/fees/shipping/date, a buyer picker (search existing customers or fill in a new buyer inline), and a free-text "buyer notes / interests" field. A new buyer is created automatically from the inline fields; the notes are stored on the sale and appended (timestamped) to the customer's own notes so they're visible and searchable from the Customers tab. "Add customer interest" got the same dialog treatment, replacing its prompt chain.
 - **Customer search**: the Customers tab has a search box that filters across name, organization, email, phone, and all notes (including interest notes) — the mechanism that makes the free-text buyer notes above actually useful later.
 - **Portfolio dashboard**: the Inventory tab's "Unsold inventory" / "Sold inventory" blocks are replaced with a unified portfolio view — total units, total MSRP invested, and total portfolio value (remaining market value + realized net) up front, then a Remaining-vs-Sold comparison. The previous granular breakdown is still there, collapsed under "Full breakdown" as a drill-down.
+
+## Alpha 3.14 — pricing corrections and per-set overrides
+- **One pricing engine** (`pricing.php`) is now shared by the unit page and the background POV queue; previously the formula was duplicated.
+- **Condition-matched market data**: a unit is priced as *new* only if it is sealed or its condition is `new`. Everything else, including sealed status `unknown`, prices against the used whole-set value. If the matching value is missing, the other one is used and the explanation says so.
+- **Condition-matched POV**: the background queue now fetches BrickLink new (N) part-out for new units and used (U) part-out for used units. Previously it always fetched new, which inflated the POV ratio, Ask and Minimum for used sets. Re-queue POV with *force* once after upgrading so used units get corrected values.
+- **Price-scaled rounding**: $1 steps under $25, $5 up to $500, $10 above. Cheap sets no longer collapse onto the same $5 value or get a Minimum above market.
+- **Guaranteed order**: Minimum ≤ Target ≤ Ask, and a computed Minimum never exceeds the market reference.
+- **Per-set price overrides** (owner only): on any unit, *Set price override* lets you pin Market, Ask, Target and/or Minimum for every new or every used copy of that set. Blank fields keep the formula; setting Target alone keeps the normal negotiation buffer for Ask. Saving reprices all active copies.
+- Changing a unit's condition, sealed status or box condition refreshes its existing price recommendation.
+
+Upgrade: replace application files (including the new `pricing.php`) and run `migrate.php` once; it adds the `set_price_overrides` table without touching existing data.
+
+
+## Alpha 3.15 — BrickEconomy values
+- New `brickeconomy.php` pulls each set's new value, used value, used low–high range and US retail price from the official BrickEconomy API.
+- **One call per unique set, cached 7 days.** All copies of a set share one lookup. Each refresh writes a new valuation (whole-set new/used, plus MSRP if blank) for every active copy and recalculates its price.
+- **Daily budget:** the app stops at 90 calls per UTC day (BrickEconomy allows 100, resetting at 00:00 UTC, which is 7 pm Eastern), keeps calls at least 2.5 s apart, and stops for the day if BrickEconomy reports its quota reached. Today's usage shows in the Inventory → BrickEconomy panel.
+- **API key:** paste it into Inventory → BrickEconomy → API key (owner only). It's stored in the site database and only its last 4 characters are ever shown. Alternatively put `define('BRICKECONOMY_API_KEY','...');` in a `config.local.php` file on the server; that file is git-ignored.
+- **Pricing check, not a rule:** for used units the pricing explanation shows BrickEconomy's used range and flags (⚠) a Minimum below its low or an Ask above its high; for new units it flags a Minimum more than 20% under BrickEconomy's new value. Your set price overrides always win.
+- Each unit has a *Refresh BrickEconomy* button (one call). The panel has *Refresh stale values* (only sets older than 7 days) and *Force refresh all* (asks first and says how many calls it will use).
+
+Upgrade: upload the changed files plus the new `brickeconomy.php`, run `migrate.php` once (adds `be_cache` and `be_usage`), then delete it.

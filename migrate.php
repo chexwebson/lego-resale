@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-// One-time deployment helper for the alpha.3.13 update.
+// One-time deployment helper for the alpha.3.15 update.
 // Safe to run more than once: it only adds new tables/columns (via config.php's
 // run_app_migrations), it never touches existing inventory/sales/customer rows.
 // Run it once by visiting this file in a browser (or `php migrate.php` over CLI),
@@ -24,7 +24,7 @@ try {
     $out('Connected to: ' . DB_PATH);
 
     $tables = ['catalog_sets','inventory_units','unit_photos','valuations','pricing_recommendations',
-        'listings','sales','customers','customer_interests','listing_metrics','users','import_batches'];
+        'listings','sales','customers','customer_interests','listing_metrics','users','import_batches','set_price_overrides','be_cache','be_usage'];
     $out('');
     $out('Table status:');
     foreach ($tables as $t) {

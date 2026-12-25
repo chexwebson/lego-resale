@@ -17,3 +17,6 @@ data/catalog_seed/*
 # OS / editor cruft
 .DS_Store
 Thumbs.db
+
+# Server-only secrets (API keys)
+config.local.php
