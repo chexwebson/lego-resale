@@ -47,7 +47,7 @@ $('#catalogImport').onclick=async()=>{
  catch(e){$('#catalogImportStatus').innerHTML='<span class=bad>'+esc(e.message)+'</span>'}
 };
 
-$('#unitSearch').oninput=()=>loadUnits();
+$('#unitSearch').oninput=()=>{unitSearchTouched=true;loadUnits()};
 
 async function loadInventorySummary(){
  try{
@@ -124,7 +124,9 @@ if($('#newCustomer'))$('#newCustomer').onclick=()=>openCustomerEditor();
 if($('#cancelCustomer'))$('#cancelCustomer').onclick=()=>$('#customerDialog').close();
 if($('#saveCustomer'))$('#saveCustomer').onclick=async()=>{const id=$('#customerId').value.trim();const payload={customer_id:id,name:$('#customerName').value.trim(),organization:$('#customerOrganization').value.trim(),email:$('#customerEmail').value.trim(),phone:$('#customerPhone').value.trim(),marketplace_profile:$('#customerMarketplace').value.trim(),notes:$('#customerNotes').value.trim()};if(!payload.name){$('#customerSaveStatus').textContent='Customer name is required.';return}try{$('#customerSaveStatus').textContent='Saving…';await api('api.php?action='+(id?'customer_update':'customer_create'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});$('#customerDialog').close();await loadCustomers();await loadStatus()}catch(e){$('#customerSaveStatus').innerHTML='<span class=bad>'+esc(e.message)+'</span>'}};
 
+let unitSearchTouched=false;
 async function loadUnits(){
+ if(!unitSearchTouched&&$('#unitSearch')&&$('#unitSearch').value&&!document.activeElement?.matches?.('#unitSearch'))$('#unitSearch').value='';
  try{let j=await api('api.php?action=units&q='+encodeURIComponent($('#unitSearch').value.trim()));$('#unitTable').innerHTML=j.items.length?`<table><tr><th>Unit</th><th>Set</th><th>Condition</th><th>Photos</th><th>Ask</th><th>Status</th></tr>${j.items.map(x=>`<tr data-id="${x.unit_id}" class=unitrow><td><b>${esc(x.display_code)}</b><div class=muted>${esc(x.unit_id.slice(0,8))}…</div></td><td>${esc(x.set_num||'')}<br>${esc(x.set_name||'')}</td><td>${esc(x.condition_state)}<br><span class=muted>${esc(x.sealed_status)} / box ${esc(x.box_condition)}</span></td><td>${x.photo_count}</td><td>${money(x.pricing?.ask_price)}</td><td>${esc(x.status)}</td></tr>`).join('')}</table>`:'<div class=panel>No physical inventory units yet.</div>';$$('.unitrow').forEach(r=>r.onclick=()=>openUnit(r.dataset.id))}
  catch(e){$('#unitTable').innerHTML='<span class=bad>'+esc(e.message)+'</span>'}
 }
